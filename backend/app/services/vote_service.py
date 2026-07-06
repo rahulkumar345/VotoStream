@@ -37,12 +37,12 @@ def cast_vote(poll_id: str, option_id: str, user_id: str) -> dict | None:
     try:
         redis = get_redis()
 
-        # 1. Verify poll is voteable
-        if not poll_service.check_is_poll_voteable(poll_id):
+        # 1. Get poll context in ONE db query (voteable status + option IDs)
+        is_voteable, valid_option_id_set = poll_service.get_poll_vote_context(poll_id)
+        if not is_voteable:
             raise ValidationError("This poll is not accepting votes")
 
         # 2. Verify option belongs to poll
-        valid_option_id_set = poll_service.get_option_id_set_for_poll(poll_id)
         if option_id not in valid_option_id_set:
             raise ValidationError(f"Option '{option_id}' is not a valid option for this poll")
 
@@ -66,16 +66,31 @@ def cast_vote(poll_id: str, option_id: str, user_id: str) -> dict | None:
         pipe.incr(option_count_key)                            # returns new option count
         pipe.incr(total_count_key)                             # returns new total
         pipe.rpush(f"poll:{poll_id}:buffer", vote_record_json)
-        # Publish incremental update (no need to re-read all options)
-        pipe.publish(f"poll:{poll_id}:results", json.dumps({
-            "poll_id": poll_id,
-            "type": "vote_update",
-            "option_id": option_id,
-        }))
+        # Also read counts for OTHER options in the same pipeline
+        other_option_id_list = [oid for oid in valid_option_id_set if oid != option_id]
+        for other_id in other_option_id_list:
+            pipe.get(f"poll:{poll_id}:option:{other_id}:count")
         pipeline_result_list = pipe.execute()
 
         new_option_count = pipeline_result_list[0]
         new_total_count = pipeline_result_list[1]
+        # pipeline_result_list[2] = RPUSH result (ignore)
+        # pipeline_result_list[3:] = other option counts
+
+        # Build full results snapshot for SSE broadcast using pipeline results
+        # Reuses valid_option_id_set from validation (no extra DB query)
+        # Uses INCR result for voted option (no extra Redis read)
+        option_count_dict = {option_id: new_option_count}
+        for i, other_id in enumerate(other_option_id_list):
+            count_value = pipeline_result_list[3 + i]
+            option_count_dict[other_id] = int(count_value) if count_value else 0
+
+        redis.publish(f"poll:{poll_id}:results", json.dumps({
+            "type": "vote_update",
+            "poll_id": poll_id,
+            "options": option_count_dict,
+            "total": new_total_count,
+        }))
 
         logger.info(
             "vote_service.cast_vote.success",

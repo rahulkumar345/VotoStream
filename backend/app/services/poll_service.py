@@ -231,3 +231,35 @@ def check_is_poll_voteable(poll_id: str) -> bool:
         logger.error("poll_service.check_is_poll_voteable.failed",
                      error=str(unexpected_error), poll_id=poll_id)
         return False
+
+
+def get_poll_vote_context(poll_id: str) -> tuple[bool, set[str]]:
+    """Get both voteable status and option IDs in a single DB query.
+
+    Optimized for the vote hot path — one session, one query, one relationship
+    load instead of two separate functions hitting the DB independently.
+
+    Args:
+        poll_id: The poll's unique identifier
+
+    Returns:
+        Tuple of (is_voteable, option_id_set). Returns (False, empty set) on failure.
+
+    Raises:
+        NotFoundError: If poll does not exist
+    """
+    try:
+        with get_session() as session:
+            poll = session.query(Poll).filter(Poll.id == poll_id).first()
+            if not poll:
+                raise NotFoundError(f"Poll '{poll_id}' not found")
+            is_voteable = poll.check_is_voteable()
+            option_id_set = {opt.id for opt in poll.options}
+            return is_voteable, option_id_set
+    except AppError:
+        raise
+    except Exception as unexpected_error:
+        logger.error("poll_service.get_poll_vote_context.failed",
+                     error=str(unexpected_error), poll_id=poll_id)
+        return False, set()
+

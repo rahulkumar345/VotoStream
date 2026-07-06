@@ -44,7 +44,7 @@ class Poll(Base):
     options: Mapped[list["Option"]] = relationship(
         "Option", back_populates="poll", cascade="all, delete-orphan", order_by="Option.position"
     )
-    creator: Mapped["User"] = relationship("User", foreign_keys=[creator_id], lazy="joined")
+    creator: Mapped["User"] = relationship("User", foreign_keys=[creator_id], lazy="select")
 
     def check_can_transition_to(self, new_status: str) -> bool:
         """Check if a status transition is valid.

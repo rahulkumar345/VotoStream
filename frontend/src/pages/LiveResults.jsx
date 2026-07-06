@@ -31,14 +31,16 @@ export default function LiveResults() {
       .finally(() => setLoading(false));
   }, [pollId]);
 
-  // Update from SSE — fetch fresh results when notified of a vote
+  // Update from SSE — use the payload directly (no extra HTTP request)
   useEffect(() => {
-    if (sseData?.type === 'vote_update') {
-      getResults(pollId)
-        .then((res) => setResults(res.data.data))
-        .catch(() => {}); // silently fail, next event will retry
+    if (sseData?.type === 'vote_update' && sseData.options && sseData.total !== undefined) {
+      setResults({
+        poll_id: sseData.poll_id,
+        options: sseData.options,
+        total: sseData.total,
+      });
     }
-  }, [sseData, pollId]);
+  }, [sseData]);
 
   const copyShareLink = () => {
     const url = `${window.location.origin}/poll/${pollId}/vote`;
